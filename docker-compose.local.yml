@@ -1,0 +1,18 @@
+# 本地端口覆盖：避开已占用的 80 / 8080 / 6379，仅监听本机回环地址。
+services:
+  postgres:
+    ports: !override
+      - "127.0.0.1:15432:5432"
+  redis:
+    ports: !override
+      - "127.0.0.1:16379:6379"
+  rustfs:
+    ports: !override
+      - "127.0.0.1:19000:9000"
+      - "127.0.0.1:19001:9001"
+  app:
+    ports: !override
+      - "127.0.0.1:18080:8080"
+  frontend:
+    ports: !override
+      - "127.0.0.1:18000:80"
