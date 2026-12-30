@@ -1,6 +1,17 @@
 package interview.guide.modules.interview.model;
 
-import jakarta.persistence.*;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.FetchType;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.Index;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.ManyToOne;
+import jakarta.persistence.PrePersist;
+import jakarta.persistence.Table;
+import jakarta.persistence.UniqueConstraint;
 
 import java.time.LocalDateTime;
 
@@ -55,6 +66,9 @@ public class InterviewAnswerEntity {
     // 关键点 (JSON)
     @Column(columnDefinition = "TEXT")
     private String keyPointsJson;
+
+    @Column(name = "star_evaluation_json", columnDefinition = "TEXT")
+    private String starEvaluationJson;
     
     // 回答时间
     @Column(nullable = false)
@@ -144,6 +158,14 @@ public class InterviewAnswerEntity {
     
     public void setKeyPointsJson(String keyPointsJson) {
         this.keyPointsJson = keyPointsJson;
+    }
+
+    public String getStarEvaluationJson() {
+        return starEvaluationJson;
+    }
+
+    public void setStarEvaluationJson(String starEvaluationJson) {
+        this.starEvaluationJson = starEvaluationJson;
     }
     
     public LocalDateTime getAnsweredAt() {

@@ -1,7 +1,9 @@
 package interview.guide.modules.interview.service;
 
 import interview.guide.common.evaluation.EvaluationReport;
+import interview.guide.common.evaluation.QaRecord;
 import interview.guide.common.evaluation.UnifiedEvaluationService;
+import interview.guide.common.evaluation.star.model.StarEvaluation;
 import interview.guide.modules.interview.model.InterviewQuestionDTO;
 import interview.guide.modules.interview.model.InterviewReportDTO;
 import interview.guide.modules.interview.skill.InterviewSkillService;
@@ -34,6 +36,39 @@ class AnswerEvaluationServiceTest {
 
   @Mock
   private InterviewSkillService skillService;
+
+  @Test
+  @DisplayName("传递项目题型、题目级依据和追问关系，转换报告和覆盖参考答案时保留 STAR")
+  void shouldPassStarInputsAndPreserveResult() {
+    var service = new AnswerEvaluationService(unifiedEvaluationService, persistenceService, skillService);
+    var question = InterviewQuestionDTO.fromQuestionBank(0, "项目难点", "PROJECT", "项目经历",
+        null, "题库参考", List.of("指标"), "说明过程", "原始材料").withAnswer("我做了优化");
+    var followUp = InterviewQuestionDTO.create(1, "效果如何", "PROJECT", "项目经历（追问1）",
+        null, true, 0);
+    var star = new StarEvaluation(null, List.of(), null, 75, 75, 0.4, false,
+        StarEvaluation.Strategy.LLM_ONLY, "EXTRACTION_FAILED", "v1", "p1", false);
+    var report = new EvaluationReport("sid", 2, 37, List.of(), List.of(
+        new EvaluationReport.QuestionEvaluation(0, question.question(), question.category(),
+            question.userAnswer(), 75, "反馈", star),
+        new EvaluationReport.QuestionEvaluation(1, followUp.question(), followUp.category(),
+            null, 0, "未答")), "总体", List.of(), List.of(),
+        List.of(new EvaluationReport.ReferenceAnswer(0, question.question(), "模型参考", List.of())));
+    when(unifiedEvaluationService.evaluate(
+        nullable(ChatClient.class), eq("sid"), any(), eq("简历"), any())).thenReturn(report);
+
+    var actual = service.evaluateInterview(null, "sid", "简历", List.of(question, followUp));
+
+    ArgumentCaptor<List<QaRecord>> records = ArgumentCaptor.captor();
+    verify(unifiedEvaluationService).evaluate(
+        nullable(ChatClient.class), eq("sid"), records.capture(), eq("简历"), any());
+    assertThat(records.getValue()).containsExactly(
+        new QaRecord(0, "项目难点", "项目经历", "我做了优化", false, null, "PROJECT",
+            new QaRecord.StarReference("题库参考", List.of("指标"), "说明过程")),
+        new QaRecord(1, "效果如何", "项目经历（追问1）", null, true, 0, "PROJECT", null));
+    assertThat(actual.questionDetails().getFirst().star()).isEqualTo(star);
+    assertThat(actual.questionDetails().getLast().star()).isNull();
+    assertThat(actual.referenceAnswers().getFirst().referenceAnswer()).isEqualTo("题库参考");
+  }
 
   @Test
   @DisplayName("题目自带评分依据时不再拼接 Skill 参考基线")

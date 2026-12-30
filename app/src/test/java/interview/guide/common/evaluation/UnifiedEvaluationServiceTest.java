@@ -1,6 +1,9 @@
 package interview.guide.common.evaluation;
 
 import interview.guide.common.ai.StructuredOutputInvoker;
+import interview.guide.common.evaluation.star.StarEvaluationPipeline;
+import interview.guide.common.evaluation.star.model.StarEvaluation;
+import interview.guide.common.evaluation.star.model.StarEvaluation.Strategy;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -21,6 +24,8 @@ import java.util.stream.Collectors;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -31,6 +36,8 @@ class UnifiedEvaluationServiceTest {
   private StructuredOutputInvoker structuredOutputInvoker;
   @Mock
   private ChatClient chatClient;
+  @Mock
+  private StarEvaluationPipeline pipeline;
   private final org.springframework.core.io.DefaultResourceLoader resourceLoader =
       new org.springframework.core.io.DefaultResourceLoader();
 
@@ -42,7 +49,7 @@ class UnifiedEvaluationServiceTest {
   void setUp() throws Exception {
     InterviewEvaluationProperties properties = new InterviewEvaluationProperties();
     service = new UnifiedEvaluationService(
-        structuredOutputInvoker, new DefaultResourceLoader(), properties);
+        structuredOutputInvoker, new DefaultResourceLoader(), properties, pipeline);
     batchPrompts.clear();
   }
 
@@ -249,7 +256,7 @@ class UnifiedEvaluationServiceTest {
     }
 
     private UnifiedEvaluationService buildService(InterviewEvaluationProperties properties) throws Exception {
-      return new UnifiedEvaluationService(structuredOutputInvoker, resourceLoader, properties);
+      return new UnifiedEvaluationService(structuredOutputInvoker, resourceLoader, properties, pipeline);
     }
 
     @Test
@@ -345,6 +352,59 @@ class UnifiedEvaluationServiceTest {
       for (int i = 0; i < 8; i++) {
         assertThat(feedbackOf(report, i)).contains("该题未成功生成评估结果");
       }
+    }
+  }
+
+  @Nested
+  @DisplayName("STAR 逐题融合")
+  class StarScoring {
+    @Test
+    @DisplayName("追问重新装批后按原索引融合；真实零分参与融合，汇总和报告使用同一分数")
+    void alignsScoresBeforeSummary() {
+      QaRecord project = question(0, "项目经历");
+      QaRecord tech = question(1, "MySQL");
+      QaRecord follow = followUp(2, 0);
+      var fused = new StarEvaluation(null, List.of(), 100, 0, 40, 0.4, true,
+          Strategy.FUSED, null, "v1", "v1", false);
+      when(pipeline.evaluateIfEligible(chatClient, "star", follow, project, "", 0))
+          .thenReturn(fused);
+      List<String> summaries = new ArrayList<>();
+      when(structuredOutputInvoker.invoke(
+          any(), anyString(), anyString(), any(), any(), anyString(), anyString(), any(Logger.class)))
+          .thenAnswer(call -> {
+            String prompt = call.getArgument(2);
+            if (prompt.contains("问答记录开始")) {
+              String system = call.getArgument(1);
+              assertThat(system).doesNotContain("llmAvailable", "ruleScore", "evidenceStart");
+              return report(List.of(eval(0, 90), eval(2, 0), eval(1, 80)));
+            }
+            summaries.add(prompt);
+            return new UnifiedEvaluationService.SummaryDTO("汇总", List.of(), List.of());
+          });
+      var result = service.evaluate(chatClient, "star", List.of(project, tech, follow), null);
+      assertThat(summaries).singleElement().asString()
+          .contains("Java 基础: 平均分 40", "Q3 | 追问2 | 分数:40");
+      assertThat(result.questionDetails()).extracting(EvaluationReport.QuestionEvaluation::score)
+          .containsExactly(90, 80, 40);
+      assertThat(result.questionDetails().getLast().star()).isEqualTo(fused);
+      assertThat(result.referenceAnswers().get(1).referenceAnswer()).isEqualTo("参考1");
+      assertThat(result.overallScore()).isEqualTo(70);
+    }
+
+    @Test
+    @DisplayName("缺项和越界分数均不可用，使用规则分时移除原有零分兜底文案")
+    void replacesDegradationFeedback() {
+      stubInvoker(i -> i == 1 ? 110 : null);
+      var ruleOnly = new StarEvaluation(null, List.of(), 72, null, 72, 0.4, false,
+          Strategy.RULE_ONLY, "LLM_UNAVAILABLE", "v1", "v1", false);
+      when(pipeline.evaluateIfEligible(eq(chatClient), eq("star"), any(), isNull(), eq(""), isNull()))
+          .thenReturn(ruleOnly);
+      var result = service.evaluate(chatClient, "star",
+          List.of(question(0, "项目经历"), question(1, "项目经历")), null);
+      assertThat(result.questionDetails()).allSatisfy(q -> {
+        assertThat(q.score()).isEqualTo(72);
+        assertThat(q.feedback()).contains("STAR 规则分").doesNotContain("0 分");
+      });
     }
   }
 

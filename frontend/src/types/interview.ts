@@ -87,6 +87,49 @@ export interface QuestionEvaluation {
   userAnswer: string;
   score: number;
   feedback: string;
+  star?: StarEvaluation | null;
+}
+
+export type StarElementKey = 'situation' | 'task' | 'action' | 'result';
+
+export interface StarElement {
+  summary: string;
+  evidence: string | null;
+  confidence: number;
+  evidenceValid: boolean;
+  evidenceStart: number | null;
+  evidenceEnd: number | null;
+}
+
+export interface StarElements extends Record<StarElementKey, StarElement | null> {
+  missing: StarElementKey[];
+}
+
+export interface StarRuleResult {
+  code: string;
+  label: string;
+  dimension: string;
+  weight: number;
+  satisfaction: number;
+  applicable: boolean;
+  explanation: string;
+  evidenceQuotes: string[];
+}
+
+export interface StarEvaluation {
+  elements: StarElements | null;
+  rules: StarRuleResult[];
+  ruleScore: number | null;
+  llmScore: number | null;
+  finalScore: number;
+  alpha: number;
+  conflict: boolean;
+  strategy: 'FUSED' | 'LLM_ONLY' | 'RULE_ONLY' | 'DEGRADED';
+  degradeReason: 'EXTRACTION_FAILED' | 'LLM_UNAVAILABLE' | 'BOTH_FAILED'
+    | 'NO_APPLICABLE_RULES' | 'LLM_SCORE_NOT_PROVIDED' | 'RULE_FAILED' | null;
+  ruleVersion: string;
+  promptVersion: string;
+  answerTruncated: boolean;
 }
 
 export interface ReferenceAnswer {

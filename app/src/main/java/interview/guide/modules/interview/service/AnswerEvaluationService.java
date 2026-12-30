@@ -51,7 +51,10 @@ public class AnswerEvaluationService {
             // 转为通用问答记录
             List<QaRecord> qaRecords = questions.stream()
                 .map(q -> new QaRecord(q.questionIndex(), q.question(), q.category(), q.userAnswer(),
-                    q.isFollowUp(), q.parentQuestionIndex()))
+                    q.isFollowUp(), q.parentQuestionIndex(), q.type(),
+                    hasQuestionReference(q)
+                        ? new QaRecord.StarReference(q.referenceAnswer(), q.keyPoints(), q.scoringRubric())
+                        : null))
                 .toList();
 
             String referenceContext = buildQuestionReferenceContext(questions);
@@ -90,7 +93,7 @@ public class AnswerEvaluationService {
                 .toList(),
             report.questionDetails().stream()
                 .map(qe -> new QuestionEvaluation(qe.questionIndex(), qe.question(), qe.category(),
-                    qe.userAnswer(), qe.score(), qe.feedback()))
+                    qe.userAnswer(), qe.score(), qe.feedback(), qe.star()))
                 .toList(),
             report.overallFeedback(),
             report.strengths(),

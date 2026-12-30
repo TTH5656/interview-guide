@@ -6,6 +6,7 @@ import interview.guide.common.evaluation.QaRecord;
 import interview.guide.common.evaluation.UnifiedEvaluationService;
 import interview.guide.common.exception.BusinessException;
 import interview.guide.common.exception.ErrorCode;
+import interview.guide.common.log.ErrorLogSanitizer;
 import interview.guide.modules.interview.skill.InterviewSkillService;
 import interview.guide.modules.voiceinterview.dto.VoiceEvaluationDetailDTO;
 import interview.guide.modules.voiceinterview.dto.VoiceEvaluationDetailDTO.AnswerDetail;
@@ -20,6 +21,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
@@ -44,6 +46,7 @@ public class VoiceInterviewEvaluationService {
     private final VoiceInterviewSessionRepository sessionRepository;
     private final ObjectMapper objectMapper;
     private final InterviewSkillService skillService;
+    private final VoiceEvaluationPersistenceService persistenceService;
 
     /**
      * 生成语音面试评估（由异步消费者调用）
@@ -58,13 +61,12 @@ public class VoiceInterviewEvaluationService {
                 .findBySessionIdAndMessageTypeNotOrderBySequenceNumAsc(
                     sessionId, VoiceInterviewMessageEntity.MESSAGE_TYPE_SUMMARY);
 
-            if (messages.isEmpty()) {
+            List<QaRecord> qaRecords = buildQaRecords(messages);
+            if (qaRecords.isEmpty()) {
                 log.warn("语音面试会话无对话记录，生成空评估结果: sessionId={}", sessionId);
-                saveEmptyEvaluationTransactional(sessionId, session);
+                persistenceService.saveEmpty(sessionId);
                 return;
             }
-
-            List<QaRecord> qaRecords = buildQaRecords(messages);
 
             String provider = session.getLlmProvider();
             ChatClient chatClient = llmProviderRegistry.getChatClientOrDefault(provider);
@@ -74,17 +76,17 @@ public class VoiceInterviewEvaluationService {
             EvaluationReport report = unifiedEvaluationService.evaluate(
                 chatClient, sessionIdStr, qaRecords, null, referenceContext);
 
-            saveEvaluationTransactional(sessionId, session, report);
+            persistenceService.saveReport(sessionId, report);
 
         } catch (BusinessException e) {
             throw e;
         } catch (Exception e) {
-            log.error("生成语音面试评估失败: sessionId={}", sessionId, e);
-            throw new BusinessException(ErrorCode.VOICE_EVALUATION_FAILED,
-                "生成评估失败: " + e.getMessage());
+            log.error("生成语音面试评估失败: sessionId={}", sessionId, ErrorLogSanitizer.forLogging(e));
+            throw new BusinessException(ErrorCode.VOICE_EVALUATION_FAILED, "生成评估失败");
         }
     }
 
+    @Transactional(readOnly = true)
     public VoiceEvaluationDetailDTO getEvaluation(Long sessionId) {
         VoiceInterviewEvaluationEntity evaluation = evaluationRepository.findBySessionId(sessionId)
             .orElseThrow(() -> new BusinessException(ErrorCode.VOICE_EVALUATION_NOT_FOUND,
@@ -107,7 +109,7 @@ public class VoiceInterviewEvaluationService {
                     index,
                     pendingQuestion.question(),
                     pendingQuestion.category(),
-                    userText
+                    answerOrNull(userText)
                 ));
                 index++;
                 pendingQuestion = null;
@@ -129,11 +131,11 @@ public class VoiceInterviewEvaluationService {
             }
 
             if (aiText != null && userText != null) {
-                records.add(new QaRecord(index, aiText, inferCategory(aiText), userText));
+                records.add(new QaRecord(index, aiText, inferCategory(aiText), answerOrNull(userText)));
                 index++;
             } else if (aiText != null) {
                 pendingQuestion = new PendingQuestion(aiText, inferCategory(aiText));
-            } else if (userText != null) {
+            } else if (answerOrNull(userText) != null) {
                 records.add(new QaRecord(index, "", "综合", userText));
                 index++;
             }
@@ -153,64 +155,17 @@ public class VoiceInterviewEvaluationService {
 
     private record PendingQuestion(String question, String category) {}
 
+    // 只匹配完整占位符；保留含有“未回答”字样的真实回答和证据下标。
+    private String answerOrNull(String answer) {
+      return "(未回答)".equals(answer) || "（未回答）".equals(answer) ? null : answer;
+    }
+
     private String inferCategory(String aiText) {
         if (aiText == null) return "综合";
         if (aiText.contains("项目") || aiText.contains("实习") || aiText.contains("工作经历")) return "项目深挖";
         if (aiText.contains("自我介绍") || aiText.contains("介绍一下自己")) return "自我介绍";
         if (aiText.contains("职业规划") || aiText.contains("为什么") || aiText.contains("优缺点")) return "HR问题";
         return "技术问题";
-    }
-
-    @Transactional
-    public void saveEvaluationTransactional(Long sessionId, VoiceInterviewSessionEntity session,
-                                 EvaluationReport report) {
-        try {
-            List<EvaluationReport.QuestionEvaluation> questionItems = report.questionDetails();
-            List<EvaluationReport.ReferenceAnswer> refAnswerItems = report.referenceAnswers();
-
-            VoiceInterviewEvaluationEntity entity = VoiceInterviewEvaluationEntity.builder()
-                .sessionId(sessionId)
-                .overallScore(report.overallScore())
-                .overallFeedback(report.overallFeedback())
-                .questionEvaluationsJson(objectMapper.writeValueAsString(questionItems))
-                .strengthsJson(objectMapper.writeValueAsString(report.strengths()))
-                .improvementsJson(objectMapper.writeValueAsString(report.improvements()))
-                .referenceAnswersJson(objectMapper.writeValueAsString(refAnswerItems))
-                .interviewerRole(session.getRoleType())
-                .interviewDate(session.getStartTime())
-                .build();
-
-            evaluationRepository.save(entity);
-            log.info("评估结果已保存: sessionId={}, score={}", sessionId, entity.getOverallScore());
-        } catch (Exception e) {
-            log.error("保存评估结果失败: sessionId={}", sessionId, e);
-            throw new BusinessException(ErrorCode.VOICE_EVALUATION_FAILED,
-                "保存评估失败: " + e.getMessage());
-        }
-    }
-
-    @Transactional
-    public void saveEmptyEvaluationTransactional(Long sessionId, VoiceInterviewSessionEntity session) {
-        try {
-            VoiceInterviewEvaluationEntity entity = evaluationRepository.findBySessionId(sessionId)
-                .orElseGet(() -> VoiceInterviewEvaluationEntity.builder().sessionId(sessionId).build());
-
-            entity.setOverallScore(null);
-            entity.setOverallFeedback("本次语音面试未形成有效对话记录，暂无可评估内容。");
-            entity.setQuestionEvaluationsJson("[]");
-            entity.setStrengthsJson("[]");
-            entity.setImprovementsJson("[\"请先完成至少一轮有效问答后再生成评估。\"]");
-            entity.setReferenceAnswersJson("[]");
-            entity.setInterviewerRole(session.getRoleType());
-            entity.setInterviewDate(session.getStartTime());
-
-            evaluationRepository.save(entity);
-            log.info("空评估结果已保存: sessionId={}", sessionId);
-        } catch (Exception e) {
-            log.error("保存空评估结果失败: sessionId={}", sessionId, e);
-            throw new BusinessException(ErrorCode.VOICE_EVALUATION_FAILED,
-                "保存空评估失败: " + e.getMessage());
-        }
     }
 
     private VoiceEvaluationDetailDTO buildDetailDTO(VoiceInterviewEvaluationEntity entity) {
@@ -251,6 +206,8 @@ public class VoiceInterviewEvaluationService {
                     .feedback(q.feedback())
                     .referenceAnswer(ref != null ? ref.referenceAnswer() : null)
                     .keyPoints(ref != null ? ref.keyPoints() : null)
+                    .starEvaluation(answerOrNull(VoiceInterviewMessageEntity.trimToNull(q.userAnswer()))
+                        != null ? q.star() : null)
                     .build());
             }
 
@@ -264,10 +221,9 @@ public class VoiceInterviewEvaluationService {
                 .answers(answers)
                 .build();
 
-        } catch (Exception e) {
-            log.error("构建评估详情失败: sessionId={}", entity.getSessionId(), e);
-            throw new BusinessException(ErrorCode.VOICE_EVALUATION_FAILED,
-                "构建评估结果失败: " + e.getMessage());
+        } catch (JacksonException e) {
+            log.error("构建评估详情失败: sessionId={}", entity.getSessionId(), ErrorLogSanitizer.forLogging(e));
+            throw new BusinessException(ErrorCode.VOICE_EVALUATION_FAILED, "构建评估结果失败");
         }
     }
 

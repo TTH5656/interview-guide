@@ -1,4 +1,5 @@
 import { API_BASE_URL, request } from './request';
+import type { StarEvaluation } from '../types/interview';
 import { buildVoiceWebSocketUrl } from '../utils/voiceWebSocketUrl';
 
 // ========== 类型定义 ==========
@@ -47,6 +48,7 @@ export interface VoiceAnswerDetail {
   feedback: string;
   referenceAnswer?: string | null;
   keyPoints?: string[] | null;
+  starEvaluation?: StarEvaluation | null;
 }
 
 export interface VoiceEvaluationDetail {

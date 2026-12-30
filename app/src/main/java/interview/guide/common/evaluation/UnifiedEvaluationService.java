@@ -4,6 +4,9 @@ import interview.guide.common.ai.StructuredOutputInvoker;
 import interview.guide.common.evaluation.EvaluationReport.CategoryScore;
 import interview.guide.common.evaluation.EvaluationReport.QuestionEvaluation;
 import interview.guide.common.evaluation.EvaluationReport.ReferenceAnswer;
+import interview.guide.common.evaluation.star.StarEvaluationPipeline;
+import interview.guide.common.evaluation.star.model.StarEvaluation;
+import interview.guide.common.evaluation.star.model.StarEvaluation.Strategy;
 import interview.guide.common.exception.ErrorCode;
 import interview.guide.common.log.ErrorLogSanitizer;
 import org.slf4j.Logger;
@@ -42,6 +45,7 @@ public class UnifiedEvaluationService {
     private final PromptTemplate summaryUserPromptTemplate;
     private final BeanOutputConverter<SummaryDTO> summaryOutputConverter;
     private final StructuredOutputInvoker structuredOutputInvoker;
+    private final StarEvaluationPipeline starPipeline;
     private final int evaluationBatchSize;
     private final boolean fallbackSplitEnabled;
     private final int fallbackMaxExtraCalls;
@@ -57,13 +61,17 @@ public class UnifiedEvaluationService {
         List<QuestionEvalDTO> questionEvaluations
     ) {}
 
+    // 只含模型输出字段。null 表示评分不可用，0 是合法的语义分。
     record QuestionEvalDTO(
         int questionIndex,
-        int score,
+        Integer score,
         String feedback,
         String referenceAnswer,
         List<String> keyPoints
     ) {}
+
+    private record ScoredQuestion(QuestionEvalDTO raw, int score, String feedback,
+                                  StarEvaluation star) {}
 
     private record BatchResult(
         List<Integer> questionIndexes,
@@ -84,7 +92,9 @@ public class UnifiedEvaluationService {
     public UnifiedEvaluationService(
             StructuredOutputInvoker structuredOutputInvoker,
             ResourceLoader resourceLoader,
-            InterviewEvaluationProperties evaluationProperties) throws IOException {
+            InterviewEvaluationProperties evaluationProperties,
+            StarEvaluationPipeline starPipeline) throws IOException {
+        this.starPipeline = starPipeline;
         this.structuredOutputInvoker = structuredOutputInvoker;
         this.resourceLoader = resourceLoader;
         this.systemPromptTemplate = new PromptTemplate(loadPrompt(evaluationProperties.getSystemPromptPath()));
@@ -139,8 +149,13 @@ public class UnifiedEvaluationService {
         );
 
         // 合并批次结果
-        List<QuestionEvalDTO> mergedEvaluations = mergeQuestionEvaluations(batchResults);
-        String fallbackFeedback = mergeOverallFeedback(batchResults);
+        var mergedEvaluations = scoreQuestions(chatClient, sessionId, qaRecords, referenceBaseline,
+            mergeQuestionEvaluations(batchResults));
+        boolean ruleFallback = mergedEvaluations.values().stream()
+            .anyMatch(q -> q.star() != null && q.star().strategy() == Strategy.RULE_ONLY);
+        String fallbackFeedback = ruleFallback
+            ? "部分题目未获得语义评分，已使用 STAR 规则评分，详见逐题反馈。"
+            : mergeOverallFeedback(batchResults);
         List<String> fallbackStrengths = mergeListItems(batchResults, true);
         List<String> fallbackImprovements = mergeListItems(batchResults, false);
 
@@ -246,7 +261,7 @@ public class UnifiedEvaluationService {
      */
     private BatchReportDTO degradedReport(List<Integer> indexes) {
         List<QuestionEvalDTO> evaluations = indexes.stream()
-            .map(index -> new QuestionEvalDTO(index, 0,
+            .map(index -> new QuestionEvalDTO(index, null,
                 "模型评估失败后的系统降级，该分数不代表真实表现。", "", List.of()))
             .toList();
         return new BatchReportDTO(0, "模型评估失败后的系统降级。", List.of(), List.of(), evaluations);
@@ -356,8 +371,8 @@ public class UnifiedEvaluationService {
      * - 其余情况：合法索引按索引写回，非法或缺失的索引只降级该位置为 0 分，
      *   不做半索引半位置的混用（避免同一份评估被重复消费或错位）
      */
-    private List<QuestionEvalDTO> mergeQuestionEvaluations(List<BatchResult> batchResults) {
-        List<QuestionEvalDTO> merged = new ArrayList<>();
+    private Map<Integer, QuestionEvalDTO> mergeQuestionEvaluations(List<BatchResult> batchResults) {
+        Map<Integer, QuestionEvalDTO> merged = new HashMap<>();
         for (BatchResult result : batchResults) {
             List<Integer> expectedIndexes = result.questionIndexes();
             List<QuestionEvalDTO> current =
@@ -383,19 +398,47 @@ public class UnifiedEvaluationService {
                 QuestionEvalDTO dto = positionalFallback
                     ? current.get(i)
                     : byIndex.get(oneBasedShift ? originalIndex + 1 : originalIndex);
-                if (dto != null && (dto.score() < 0 || dto.score() > 100)) {
-                    dto = new QuestionEvalDTO(originalIndex, 0, "模型评分超出 0–100 分，系统按 0 分处理。",
+                if (dto != null && dto.score() != null && (dto.score() < 0 || dto.score() > 100)) {
+                    dto = new QuestionEvalDTO(originalIndex, null, "模型评分超出 0–100 分，系统按 0 分处理。",
                         dto.referenceAnswer(), dto.keyPoints());
                 }
                 if (dto != null && dto.questionIndex() != originalIndex) {
                     dto = new QuestionEvalDTO(originalIndex, dto.score(), dto.feedback(),
                         dto.referenceAnswer(), dto.keyPoints());
                 }
-                merged.add(dto != null ? dto : new QuestionEvalDTO(
-                    originalIndex, 0, "该题未成功生成评估结果，系统按 0 分处理。", "", List.of()));
+                merged.put(originalIndex, dto != null ? dto : new QuestionEvalDTO(
+                    originalIndex, null, "该题未成功生成评估结果，系统按 0 分处理。", "", List.of()));
             }
         }
         return merged;
+    }
+
+    private Map<Integer, ScoredQuestion> scoreQuestions(ChatClient client, String sessionId,
+            List<QaRecord> records, String baseline, Map<Integer, QuestionEvalDTO> merged) {
+        Map<Integer, QaRecord> previous = new HashMap<>();
+        Map<Integer, ScoredQuestion> scores = new HashMap<>();
+        for (QaRecord qa : records) {
+            int index = qa.questionIndex();
+            QuestionEvalDTO raw = merged.get(index);
+            QaRecord parent = qa.followUp() && qa.parentQuestionIndex() != null
+                && qa.parentQuestionIndex() < index ? previous.get(qa.parentQuestionIndex()) : null;
+            previous.put(index, qa);
+            boolean answered = qa.userAnswer() != null && !qa.userAnswer().isBlank();
+            StarEvaluation star = answered ? starPipeline.evaluateIfEligible(
+                client, sessionId, qa, parent, baseline, raw.score()) : null;
+            int score = answered && raw.score() != null ? raw.score() : 0;
+            String feedback = raw.feedback();
+            if (star != null) {
+                score = star.finalScore();
+                if (star.strategy() == Strategy.RULE_ONLY) {
+                    feedback = "LLM 语义评分不可用，本题使用 STAR 规则分，仅评估回答结构和证据。";
+                } else if (star.strategy() == Strategy.DEGRADED) {
+                    feedback = "语义评分与 STAR 规则分均不可用，系统按 0 分处理，不代表真实表现。";
+                }
+            }
+            scores.put(index, new ScoredQuestion(raw, score, feedback, star));
+        }
+        return scores;
     }
 
     /**
@@ -434,7 +477,7 @@ public class UnifiedEvaluationService {
 
     private SummaryDTO summarizeBatchResults(
             ChatClient chatClient, String sessionId, String resumeContext, String referenceContext,
-            List<QaRecord> qaRecords, List<QuestionEvalDTO> evaluations,
+            List<QaRecord> qaRecords, Map<Integer, ScoredQuestion> evaluations,
             String fallbackFeedback, List<String> fallbackStrengths, List<String> fallbackImprovements) {
         try {
             String summarySystem = summarySystemPromptTemplate.render();
@@ -476,7 +519,7 @@ public class UnifiedEvaluationService {
     }
 
     private EvaluationReport buildReport(String sessionId, List<QaRecord> qaRecords,
-                                          List<QuestionEvalDTO> evaluations,
+                                          Map<Integer, ScoredQuestion> evaluations,
                                           String overallFeedback,
                                           List<String> strengths, List<String> improvements) {
         List<QuestionEvaluation> questionDetails = new ArrayList<>();
@@ -487,23 +530,16 @@ public class UnifiedEvaluationService {
             .filter(q -> q.userAnswer() != null && !q.userAnswer().isBlank())
             .count();
 
-        int evalSize = evaluations != null ? evaluations.size() : 0;
-
-        for (int i = 0; i < qaRecords.size(); i++) {
-            QaRecord q = qaRecords.get(i);
-            QuestionEvalDTO eval = i < evalSize ? evaluations.get(i) : null;
-
-            boolean hasAnswer = q.userAnswer() != null && !q.userAnswer().isBlank();
-            int score = hasAnswer && eval != null ? eval.score() : 0;
-            String feedback = eval != null && eval.feedback() != null
+        for (QaRecord q : qaRecords) {
+            ScoredQuestion eval = evaluations.get(q.questionIndex());
+            int score = eval.score();
+            String feedback = eval.feedback() != null
                 ? eval.feedback() : "该题未成功生成评估反馈。";
-            String refAnswer = eval != null && eval.referenceAnswer() != null
-                ? eval.referenceAnswer() : "";
-            List<String> keyPoints = eval != null && eval.keyPoints() != null
-                ? eval.keyPoints() : List.of();
+            String refAnswer = eval.raw().referenceAnswer() != null ? eval.raw().referenceAnswer() : "";
+            List<String> keyPoints = eval.raw().keyPoints() != null ? eval.raw().keyPoints() : List.of();
 
             questionDetails.add(new QuestionEvaluation(
-                q.questionIndex(), q.question(), q.category(), q.userAnswer(), score, feedback
+                q.questionIndex(), q.question(), q.category(), q.userAnswer(), score, feedback, eval.star()
             ));
             referenceAnswers.add(new ReferenceAnswer(
                 q.questionIndex(), q.question(), refAnswer, keyPoints
@@ -531,15 +567,10 @@ public class UnifiedEvaluationService {
         );
     }
 
-    private String buildCategorySummary(List<QaRecord> qaRecords, List<QuestionEvalDTO> evaluations) {
+    private String buildCategorySummary(List<QaRecord> qaRecords, Map<Integer, ScoredQuestion> evaluations) {
         Map<String, List<Integer>> categoryScores = new HashMap<>();
-        for (int i = 0; i < qaRecords.size(); i++) {
-            QaRecord q = qaRecords.get(i);
-            QuestionEvalDTO eval = i < evaluations.size() ? evaluations.get(i) : null;
-            int score = 0;
-            if (eval != null && q.userAnswer() != null && !q.userAnswer().isBlank()) {
-                score = eval.score();
-            }
+        for (QaRecord q : qaRecords) {
+            int score = evaluations.get(q.questionIndex()).score();
             categoryScores.computeIfAbsent(q.category(), k -> new ArrayList<>()).add(score);
         }
         return categoryScores.entrySet().stream()
@@ -551,13 +582,12 @@ public class UnifiedEvaluationService {
             .collect(Collectors.joining("\n"));
     }
 
-    private String buildQuestionHighlights(List<QaRecord> qaRecords, List<QuestionEvalDTO> evaluations) {
+    private String buildQuestionHighlights(List<QaRecord> qaRecords, Map<Integer, ScoredQuestion> evaluations) {
         List<String> highlights = new ArrayList<>();
-        for (int i = 0; i < qaRecords.size(); i++) {
-            QaRecord q = qaRecords.get(i);
-            QuestionEvalDTO eval = i < evaluations.size() ? evaluations.get(i) : null;
-            int score = eval != null ? eval.score() : 0;
-            String feedback = eval != null && eval.feedback() != null ? eval.feedback() : "";
+        for (QaRecord q : qaRecords) {
+            ScoredQuestion eval = evaluations.get(q.questionIndex());
+            int score = eval.score();
+            String feedback = eval.feedback() != null ? eval.feedback() : "";
             String shortQ = q.question().length() > 50 ? q.question().substring(0, 50) + "..." : q.question();
             String shortF = feedback.length() > 80 ? feedback.substring(0, 80) + "..." : feedback;
             highlights.add(String.format("- Q%d | %s | 分数:%d | 反馈:%s", q.questionIndex() + 1, shortQ, score, shortF));

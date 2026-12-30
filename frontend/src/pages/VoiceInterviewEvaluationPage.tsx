@@ -130,17 +130,7 @@ export default function VoiceInterviewEvaluationPage() {
       completedAt: '',
       strengths: evaluation.strengths,
       improvements: evaluation.improvements,
-      answers: evaluation.answers.map(a => ({
-        questionIndex: a.questionIndex,
-        question: a.question,
-        category: a.category,
-        userAnswer: a.userAnswer,
-        score: a.score,
-        feedback: a.feedback,
-        referenceAnswer: a.referenceAnswer ?? undefined,
-        keyPoints: a.keyPoints ?? undefined,
-        answeredAt: '',
-      })),
+      answers: evaluation.answers.map(answer => ({ ...answer, answeredAt: null })),
     };
   }, [evaluation, sessionId]);
 

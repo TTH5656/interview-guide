@@ -1,5 +1,6 @@
 package interview.guide.modules.voiceinterview.dto;
 
+import interview.guide.common.evaluation.star.model.StarEvaluation;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -38,5 +39,6 @@ public class VoiceEvaluationDetailDTO {
         private String feedback;
         private String referenceAnswer;
         private List<String> keyPoints;
+        private StarEvaluation starEvaluation;
     }
 }

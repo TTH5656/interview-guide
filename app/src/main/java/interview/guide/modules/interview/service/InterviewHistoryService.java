@@ -1,23 +1,30 @@
 package interview.guide.modules.interview.service;
 
-import tools.jackson.core.JacksonException;
-import tools.jackson.core.type.TypeReference;
-import tools.jackson.databind.ObjectMapper;
+import interview.guide.common.evaluation.star.model.StarEvaluation;
 import interview.guide.common.exception.BusinessException;
 import interview.guide.common.exception.ErrorCode;
+import interview.guide.common.log.ErrorLogSanitizer;
 import interview.guide.infrastructure.export.PdfExportService;
 import interview.guide.infrastructure.mapper.InterviewMapper;
 import interview.guide.modules.interview.model.InterviewAnswerEntity;
 import interview.guide.modules.interview.model.InterviewDetailDTO;
 import interview.guide.modules.interview.model.InterviewQuestionDTO;
+import interview.guide.modules.interview.model.InterviewReportDTO;
 import interview.guide.modules.interview.model.InterviewSessionEntity;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
+import java.util.IntSummaryStatistics;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Collectors;
 
 /**
  * 面试历史服务
@@ -32,6 +39,39 @@ public class InterviewHistoryService {
     private final PdfExportService pdfExportService;
     private final ObjectMapper objectMapper;
     private final InterviewMapper interviewMapper;
+
+    /** 重载已评估的报告，避免刷新时重复调用模型、覆盖原始分数和 STAR 版本。 */
+    @Transactional(readOnly = true)
+    public Optional<InterviewReportDTO> findSavedReport(String sessionId) {
+      return interviewPersistenceService.findBySessionId(sessionId)
+          .filter(session -> session.getStatus() == InterviewSessionEntity.SessionStatus.EVALUATED
+              && session.getOverallScore() != null)
+          .map(session -> {
+            List<InterviewReportDTO.QuestionEvaluation> details = interviewPersistenceService
+                .findAnswersBySessionId(sessionId).stream()
+                .map(answer -> interviewMapper.toQuestionEvaluation(answer, extractStar(answer)))
+                .toList();
+            Map<String, IntSummaryStatistics> scores = new LinkedHashMap<>();
+            for (var detail : details) {
+              scores.computeIfAbsent(detail.category(), key -> new IntSummaryStatistics())
+                  .accept(detail.score());
+            }
+            var categories = scores.entrySet().stream()
+                .map(entry -> new InterviewReportDTO.CategoryScore(entry.getKey(),
+                    (int) entry.getValue().getAverage(), (int) entry.getValue().getCount()))
+                .toList();
+            return new InterviewReportDTO(sessionId, details.size(), session.getOverallScore(),
+                categories, details, session.getOverallFeedback(),
+                parseList(session.getStrengthsJson(), new TypeReference<>() {}),
+                parseList(session.getImprovementsJson(), new TypeReference<>() {}),
+                parseList(session.getReferenceAnswersJson(), new TypeReference<>() {}));
+          });
+    }
+
+    private <T> List<T> parseList(String json, TypeReference<List<T>> type) {
+      List<T> result = parseJson(json, type);
+      return result != null ? result : List.of();
+    }
 
     /**
      * 获取面试会话详情
@@ -85,12 +125,12 @@ public class InterviewHistoryService {
     ) {
         if (allQuestions == null || allQuestions.isEmpty()) {
             // 如果没有题目数据，回退到仅显示已回答的题目
-            return interviewMapper.toAnswerDetailDTOList(answers, this::extractKeyPoints);
+            return answers.stream().map(this::toAnswerDetail).toList();
         }
 
         // 将答案按 questionIndex 索引
-        java.util.Map<Integer, InterviewAnswerEntity> answerMap = answers.stream()
-            .collect(java.util.stream.Collectors.toMap(
+        Map<Integer, InterviewAnswerEntity> answerMap = answers.stream()
+            .collect(Collectors.toMap(
                 InterviewAnswerEntity::getQuestionIndex,
                 a -> a,
                 (a1, a2) -> a1  // 如果有重复，取第一个
@@ -102,7 +142,7 @@ public class InterviewHistoryService {
                 InterviewAnswerEntity answer = answerMap.get(question.questionIndex());
                 if (answer != null) {
                     // 用户已回答，使用答案数据
-                    return interviewMapper.toAnswerDetailDTO(answer, extractKeyPoints(answer));
+                    return toAnswerDetail(answer);
                 } else {
                     // 用户未回答，构建空答案
                     return new InterviewDetailDTO.AnswerDetailDTO(
@@ -121,24 +161,29 @@ public class InterviewHistoryService {
             .toList();
     }
 
-    /**
-     * 从 JSON 提取 keyPoints
-     */
-    private List<String> extractKeyPoints(InterviewAnswerEntity answer) {
-        return parseJson(answer.getKeyPointsJson(), new TypeReference<>() {});
+    private InterviewDetailDTO.AnswerDetailDTO toAnswerDetail(InterviewAnswerEntity answer) {
+      return interviewMapper.toAnswerDetailDTO(answer,
+          parseJson(answer.getKeyPointsJson(), new TypeReference<>() {}), extractStar(answer));
+    }
+
+    private StarEvaluation extractStar(InterviewAnswerEntity answer) {
+      if (answer.getUserAnswer() == null || answer.getUserAnswer().isBlank()) {
+        return null;
+      }
+      return parseJson(answer.getStarEvaluationJson(), new TypeReference<>() {});
     }
 
     /**
      * 通用 JSON 解析方法
      */
     private <T> T parseJson(String json, TypeReference<T> typeRef) {
-        if (json == null) {
+        if (json == null || json.isBlank()) {
             return null;
         }
         try {
             return objectMapper.readValue(json, typeRef);
         } catch (JacksonException e) {
-            log.error("解析 JSON 失败", e);
+            log.warn("读取面试历史字段失败: type={}", typeRef.getType(), ErrorLogSanitizer.forLogging(e));
             return null;
         }
     }

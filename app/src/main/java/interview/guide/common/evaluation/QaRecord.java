@@ -1,5 +1,7 @@
 package interview.guide.common.evaluation;
 
+import java.util.List;
+
 /**
  * 通用面试问答记录（文字面试和语音面试共用）
  * questionIndex 与 parentQuestionIndex 均为 0-based，展示时再加 1
@@ -10,8 +12,17 @@ public record QaRecord(
     String category,
     String userAnswer,   // null 表示未回答
     boolean followUp,
-    Integer parentQuestionIndex
+    Integer parentQuestionIndex,
+    String type,
+    StarReference starReference
 ) {
+  public record StarReference(String referenceAnswer, List<String> keyPoints, String scoringRubric) {}
+
+  public QaRecord(int questionIndex, String question, String category, String userAnswer,
+                  boolean followUp, Integer parentQuestionIndex) {
+    this(questionIndex, question, category, userAnswer, followUp, parentQuestionIndex, null, null);
+  }
+
   public QaRecord(int questionIndex, String question, String category, String userAnswer) {
     this(questionIndex, question, category, userAnswer, false, null);
   }

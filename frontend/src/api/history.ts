@@ -1,4 +1,5 @@
 import { request } from './request';
+import type { InterviewQuestion, StarEvaluation } from '../types/interview';
 
 export type AnalyzeStatus = 'PENDING' | 'PROCESSING' | 'COMPLETED' | 'FAILED';
 export type EvaluateStatus = 'PENDING' | 'PROCESSING' | 'COMPLETED' | 'FAILED';
@@ -48,7 +49,7 @@ export interface InterviewItem {
   overallFeedback: string | null;
   createdAt: string;
   completedAt: string | null;
-  questions?: unknown[];
+  questions?: InterviewQuestion[] | null;
   strengths?: string[];
   improvements?: string[];
   referenceAnswers?: unknown[];
@@ -58,12 +59,13 @@ export interface AnswerItem {
   questionIndex: number;
   question: string;
   category: string;
-  userAnswer: string;
+  userAnswer: string | null;
   score: number;
-  feedback: string;
-  referenceAnswer?: string;
-  keyPoints?: string[];
-  answeredAt: string;
+  feedback: string | null;
+  referenceAnswer?: string | null;
+  keyPoints?: string[] | null;
+  answeredAt: string | null;
+  starEvaluation?: StarEvaluation | null;
 }
 
 export interface ResumeDetail {

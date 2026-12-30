@@ -2,6 +2,7 @@ import {useMemo, useState} from 'react';
 import {AnimatePresence, motion} from 'framer-motion';
 import {getScoreColor} from '../utils/score';
 import type {InterviewDetail} from '../api/history';
+import StarEvaluationCard, { StarAnswerText } from './StarEvaluationCard';
 
 interface InterviewDetailPanelProps {
   interview: InterviewDetail;
@@ -66,8 +67,9 @@ export default function InterviewDetailPanel({ interview }: InterviewDetailPanel
       )}
 
       {/* 问答记录详情 */}
-        <QuestionsSection
+      <QuestionsSection
         answers={interview.answers || []}
+        questions={interview.questions}
         expandedQuestions={expandedQuestions}
         toggleQuestion={toggleQuestion}
       />
@@ -199,13 +201,26 @@ function ImprovementsSection({ improvements }: { improvements: string[] }) {
 // 问答部分组件
 function QuestionsSection({
   answers,
+  questions,
   expandedQuestions,
   toggleQuestion
 }: {
-  answers: any[];
+  answers: InterviewDetail['answers'];
+  questions: InterviewDetail['questions'];
   expandedQuestions: Set<number>;
   toggleQuestion: (index: number) => void;
 }) {
+  const parentByIndex = useMemo(() => {
+    const parents = new Map<number, number>();
+    const indices = new Set(answers.map(answer => answer.questionIndex));
+    for (const { questionIndex, isFollowUp, parentQuestionIndex } of questions ?? []) {
+      if (isFollowUp && parentQuestionIndex != null && parentQuestionIndex !== questionIndex && indices.has(parentQuestionIndex)) {
+        parents.set(questionIndex, parentQuestionIndex);
+      }
+    }
+    return parents;
+  }, [answers, questions]);
+
   return (
     <div>
       <h4 className="font-semibold text-slate-800 dark:text-white mb-4 flex items-center gap-2">
@@ -218,8 +233,9 @@ function QuestionsSection({
       <div className="space-y-4">
         {answers.map((answer, idx) => (
           <QuestionCard
-            key={idx}
+            key={answer.questionIndex}
             answer={answer}
+            parentIndex={parentByIndex.get(answer.questionIndex)}
             index={idx}
             isExpanded={expandedQuestions.has(idx)}
             onToggle={() => toggleQuestion(idx)}
@@ -233,11 +249,13 @@ function QuestionsSection({
 // 问题卡片组件
 function QuestionCard({
   answer,
+  parentIndex,
   index,
   isExpanded,
   onToggle
 }: {
-  answer: any;
+  answer: InterviewDetail['answers'][number];
+  parentIndex?: number;
   index: number;
   isExpanded: boolean;
   onToggle: () => void;
@@ -250,11 +268,13 @@ function QuestionCard({
       transition={{ delay: 0.1 + index * 0.05 }}
     >
       {/* 问题头部 */}
-        <div
-            className="px-5 py-4 flex items-center justify-between cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-700/50 transition-colors"
+      <button
+        type="button"
+        aria-expanded={isExpanded}
+        className="w-full px-5 py-4 flex items-center justify-between gap-2 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-700/50 transition-colors"
         onClick={onToggle}
       >
-        <div className="flex items-center gap-3">
+        <span className="flex flex-wrap items-center gap-2">
           <span
               className="w-8 h-8 bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 rounded-lg flex items-center justify-center text-sm font-semibold">
             {answer.questionIndex + 1}
@@ -263,12 +283,15 @@ function QuestionCard({
               className="px-3 py-1 bg-primary-50 dark:bg-primary-900/30 text-primary-600 dark:text-primary-400 text-xs font-medium rounded-full">
             {answer.category || '综合'}
           </span>
+          {parentIndex != null && (
+            <span className="text-xs text-slate-500 dark:text-slate-400">第 {parentIndex + 1} 题的追问</span>
+          )}
           <span className={`font-semibold ${getScoreColor(answer.score, [80, 60])}`}>
             得分: {answer.score}
           </span>
-        </div>
-          <motion.svg
-          className="w-5 h-5 text-slate-400"
+        </span>
+        <motion.svg
+          className="w-5 h-5 shrink-0 text-slate-400"
           animate={{ rotate: isExpanded ? 180 : 0 }}
           transition={{ duration: 0.2 }}
           viewBox="0 0 24 24"
@@ -276,7 +299,7 @@ function QuestionCard({
         >
           <polyline points="6,9 12,15 18,9" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
         </motion.svg>
-      </div>
+      </button>
 
       {/* 问题内容 */}
       <div className="px-5 pb-2">
@@ -302,14 +325,20 @@ function QuestionCard({
                   </svg>
                   你的回答
                 </p>
-                <p className={`leading-relaxed ${
-                  !answer.userAnswer || answer.userAnswer === '不知道' 
+                <p className={`leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere] ${
+                  !answer.userAnswer || answer.userAnswer === '不知道'
                     ? 'text-red-500 font-medium'
                       : 'text-slate-700 dark:text-slate-300'
                 }`}>
-                  "{answer.userAnswer || '(未回答)'}"
+                  “{answer.userAnswer
+                    ? <StarAnswerText answer={answer.userAnswer} elements={answer.starEvaluation?.elements} />
+                    : '(未回答)'}”
                 </p>
               </div>
+
+              {answer.starEvaluation && (
+                <StarEvaluationCard evaluation={answer.starEvaluation} answer={answer.userAnswer ?? ''} />
+              )}
 
               {/* AI 深度评价 */}
               {answer.feedback && (

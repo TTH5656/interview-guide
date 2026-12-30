@@ -206,6 +206,26 @@ app:
         punctuation-marks: ${APP_AI_RAG_VECTORIZATION_PUNCTUATION_MARKS:.,?,!,\n,。,？,！,；}
         strategy-version: ${APP_AI_RAG_VECTORIZATION_STRATEGY_VERSION:token-v2}
 
+  star:
+    enabled: ${APP_STAR_ENABLED:false}
+    alpha: ${APP_STAR_ALPHA:0.4}
+    conflict-threshold: ${APP_STAR_CONFLICT_THRESHOLD:20}
+    low-confidence: ${APP_STAR_LOW_CONFIDENCE:0.5}
+    invalid-evidence-confidence-cap: 0.3
+    max-answer-chars: 8000
+    eligible-types: [PROJECT, BEHAVIORAL]
+    eligible-categories: [项目经历, 项目深挖, 行为面试]
+    rule-version: star-rules-v1
+    prompt-version: star-extract-v1
+    extraction-system-prompt: classpath:prompts/star-element-extraction-system.st
+    extraction-user-prompt: classpath:prompts/star-element-extraction-user.st
+    rules:
+      - { code: COMPLETENESS, weight: 30, enabled: true }
+      - { code: SPECIFICITY, weight: 20, enabled: true }
+      - { code: SUBJECTIVITY, weight: 15, enabled: true }
+      - { code: QUANTIFICATION, weight: 20, enabled: true }
+      - { code: LOGIC, weight: 15, enabled: true }
+      - { code: RELEVANCE, weight: 10, enabled: true }
   interview:
     follow-up-count: ${APP_INTERVIEW_FOLLOW_UP_COUNT:1}
     evaluation:

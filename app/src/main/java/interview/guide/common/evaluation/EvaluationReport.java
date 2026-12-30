@@ -1,5 +1,7 @@
 package interview.guide.common.evaluation;
 
+import interview.guide.common.evaluation.star.model.StarEvaluation;
+
 import java.util.List;
 
 /**
@@ -28,8 +30,14 @@ public record EvaluationReport(
         String category,
         String userAnswer,
         int score,
-        String feedback
-    ) {}
+        String feedback,
+        StarEvaluation star
+    ) {
+      public QuestionEvaluation(int questionIndex, String question, String category,
+                                String userAnswer, int score, String feedback) {
+        this(questionIndex, question, category, userAnswer, score, feedback, null);
+      }
+    }
 
     public record ReferenceAnswer(
         int questionIndex,

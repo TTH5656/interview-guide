@@ -107,12 +107,12 @@ public class InterviewController {
     }
     
     /**
-     * 生成面试报告
+     * 读取面试报告；尚未生成时执行评估。
      */
     @GetMapping("/api/interview/sessions/{sessionId}/report")
     public Result<InterviewReportDTO> getReport(@PathVariable String sessionId) {
-        log.info("生成面试报告: {}", sessionId);
-        InterviewReportDTO report = sessionService.generateReport(sessionId);
+        InterviewReportDTO report = historyService.findSavedReport(sessionId)
+            .orElseGet(() -> sessionService.generateReport(sessionId));
         return Result.success(report);
     }
     

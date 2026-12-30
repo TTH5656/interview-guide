@@ -600,14 +600,12 @@ public class InterviewSessionService {
             questions
         );
 
-        // 更新 Redis 缓存状态
-        sessionCache.updateSessionStatus(sessionId, SessionStatus.EVALUATED);
-
-        // 保存报告到数据库
+        // 答案和评估结果提交后才能将缓存标记为已评估。
+        persistenceService.saveReport(sessionId, report);
         try {
-            persistenceService.saveReport(sessionId, report);
+            sessionCache.updateSessionStatus(sessionId, SessionStatus.EVALUATED);
         } catch (Exception e) {
-            log.warn("保存报告到数据库失败: {}", e.getMessage());
+            log.warn("报告已落库，缓存状态更新失败: sessionId={}", sessionId, e);
         }
 
         return report;

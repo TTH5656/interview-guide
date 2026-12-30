@@ -3,6 +3,7 @@ package interview.guide.modules.interview.service;
 import interview.guide.common.constant.CommonConstants.InterviewDefaults;
 import interview.guide.common.exception.BusinessException;
 import interview.guide.common.exception.ErrorCode;
+import interview.guide.common.log.ErrorLogSanitizer;
 import interview.guide.common.model.AsyncTaskStatus;
 import interview.guide.modules.interview.model.HistoricalQuestion;
 import interview.guide.modules.interview.model.InterviewAnswerEntity;
@@ -25,9 +26,12 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Collectors;
 
 /**
  * 面试持久化服务
@@ -219,6 +223,7 @@ public class InterviewPersistenceService {
         answer.setUserAnswer(userAnswer);
         answer.setScore(score);
         answer.setFeedback(feedback);
+        answer.setStarEvaluationJson(null);
 
         InterviewAnswerEntity saved = answerRepository.save(answer);
         log.info("面试答案已保存: sessionId={}, questionIndex={}, score={}", 
@@ -252,41 +257,44 @@ public class InterviewPersistenceService {
 
             // 查询已存在的答案，建立索引
             List<InterviewAnswerEntity> existingAnswers = answerRepository.findBySession_SessionIdOrderByQuestionIndex(sessionId);
-            java.util.Map<Integer, InterviewAnswerEntity> answerMap = existingAnswers.stream()
-                .collect(java.util.stream.Collectors.toMap(
+            Map<Integer, InterviewAnswerEntity> answerMap = existingAnswers.stream()
+                .collect(Collectors.toMap(
                     InterviewAnswerEntity::getQuestionIndex,
                     a -> a,
                     (a1, a2) -> a1
                 ));
 
             // 建立参考答案索引
-            java.util.Map<Integer, InterviewReportDTO.ReferenceAnswer> refAnswerMap = report.referenceAnswers().stream()
-                .collect(java.util.stream.Collectors.toMap(
+            Map<Integer, InterviewReportDTO.ReferenceAnswer> refAnswerMap = report.referenceAnswers().stream()
+                .collect(Collectors.toMap(
                     InterviewReportDTO.ReferenceAnswer::questionIndex,
                     r -> r,
                     (r1, r2) -> r1
                 ));
 
-            List<InterviewAnswerEntity> answersToSave = new java.util.ArrayList<>();
+            List<InterviewAnswerEntity> answersToSave = new ArrayList<>();
 
             // 遍历所有评估结果，更新或创建答案记录
             for (InterviewReportDTO.QuestionEvaluation eval : report.questionDetails()) {
-                InterviewAnswerEntity answer = answerMap.get(eval.questionIndex());
+                InterviewAnswerEntity answer = answerMap.remove(eval.questionIndex());
 
                 if (answer == null) {
-                    // 未回答的题目，创建新记录
                     answer = new InterviewAnswerEntity();
                     answer.setSession(session);
                     answer.setQuestionIndex(eval.questionIndex());
                     answer.setQuestion(eval.question());
                     answer.setCategory(eval.category());
-                    answer.setUserAnswer(null);  // 未回答
-                    log.debug("为未回答的题目 {} 创建答案记录", eval.questionIndex());
+                    answer.setUserAnswer(eval.userAnswer());
                 }
 
                 // 更新评分和反馈
                 answer.setScore(eval.score());
                 answer.setFeedback(eval.feedback());
+                // 证据下标仅对应本次评测的回答；重评、未作答或原文变更时不能沿用旧证据。
+                boolean sameAnswer = eval.userAnswer() != null && !eval.userAnswer().isBlank()
+                    && eval.userAnswer().equals(answer.getUserAnswer());
+                answer.setStarEvaluationJson(sameAnswer && eval.star() != null
+                    ? objectMapper.writeValueAsString(eval.star()) : null);
 
                 // 设置参考答案和关键点
                 InterviewReportDTO.ReferenceAnswer refAns = refAnswerMap.get(eval.questionIndex());
@@ -300,12 +308,20 @@ public class InterviewPersistenceService {
                 answersToSave.add(answer);
             }
 
+            // 若新报告不再包含某道题，也要清除上次评测的 STAR 结果。
+            for (InterviewAnswerEntity omitted : answerMap.values()) {
+                if (omitted.getStarEvaluationJson() != null) {
+                    omitted.setStarEvaluationJson(null);
+                    answersToSave.add(omitted);
+                }
+            }
             answerRepository.saveAll(answersToSave);
             log.info("面试报告已保存: sessionId={}, score={}, 答案数={}",
                 sessionId, report.overallScore(), answersToSave.size());
 
         } catch (JacksonException e) {
-            log.error("序列化报告失败: {}", e.getMessage(), e);
+            log.error("序列化报告失败: sessionId={}", sessionId, ErrorLogSanitizer.forLogging(e));
+            throw new BusinessException(ErrorCode.INTERVIEW_EVALUATION_FAILED, "保存评估报告失败");
         }
     }
     

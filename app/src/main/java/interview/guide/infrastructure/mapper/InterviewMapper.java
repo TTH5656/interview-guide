@@ -1,14 +1,18 @@
 package interview.guide.infrastructure.mapper;
 
+import interview.guide.common.evaluation.star.model.StarEvaluation;
 import interview.guide.modules.interview.model.InterviewAnswerEntity;
 import interview.guide.modules.interview.model.InterviewDetailDTO;
 import interview.guide.modules.interview.model.InterviewHistoryItemDTO;
 import interview.guide.modules.interview.model.InterviewReportDTO;
 import interview.guide.modules.interview.model.InterviewSessionEntity;
-import org.mapstruct.*;
+import org.mapstruct.Mapper;
+import org.mapstruct.Mapping;
+import org.mapstruct.MappingTarget;
+import org.mapstruct.Named;
+import org.mapstruct.ReportingPolicy;
 
 import java.util.List;
-import java.util.function.Function;
 
 /**
  * 面试相关的对象映射器
@@ -24,42 +28,25 @@ public interface InterviewMapper {
     /**
      * 将面试答案实体转换为问题评估详情
      */
-    @Mapping(target = "questionIndex", source = "questionIndex", qualifiedByName = "nullIndexToZero")
-    @Mapping(target = "question", source = "question")
-    @Mapping(target = "category", source = "category")
-    @Mapping(target = "userAnswer", source = "userAnswer")
-    @Mapping(target = "score", source = "score", qualifiedByName = "nullScoreToZero")
-    @Mapping(target = "feedback", source = "feedback")
-    InterviewReportDTO.QuestionEvaluation toQuestionEvaluation(InterviewAnswerEntity entity);
-
-    /**
-     * 批量转换面试答案实体
-     */
-    List<InterviewReportDTO.QuestionEvaluation> toQuestionEvaluations(List<InterviewAnswerEntity> entities);
+    @Mapping(target = "questionIndex", source = "entity.questionIndex", qualifiedByName = "nullIndexToZero")
+    @Mapping(target = "score", source = "entity.score", qualifiedByName = "nullScoreToZero")
+    @Mapping(target = "star", source = "star")
+    InterviewReportDTO.QuestionEvaluation toQuestionEvaluation(
+        InterviewAnswerEntity entity, StarEvaluation star);
 
     // ========== AnswerDetailDTO 映射 ==========
 
     /**
      * InterviewAnswerEntity 转换为 AnswerDetailDTO
-     * 注意：keyPoints 需要从 JSON 解析后传入
+     * 注意：keyPoints、starEvaluation 需要从 JSON 解析后传入
      */
     @Mapping(target = "keyPoints", source = "keyPoints")
+    @Mapping(target = "starEvaluation", source = "starEvaluation")
     InterviewDetailDTO.AnswerDetailDTO toAnswerDetailDTO(
         InterviewAnswerEntity entity,
-        List<String> keyPoints
+        List<String> keyPoints,
+        StarEvaluation starEvaluation
     );
-
-    /**
-     * 批量转换（需要在 Service 层处理 JSON）
-     */
-    default List<InterviewDetailDTO.AnswerDetailDTO> toAnswerDetailDTOList(
-        List<InterviewAnswerEntity> entities,
-        Function<InterviewAnswerEntity, List<String>> keyPointsExtractor
-    ) {
-        return entities.stream()
-            .map(e -> toAnswerDetailDTO(e, keyPointsExtractor.apply(e)))
-            .toList();
-    }
 
     // ========== InterviewDetailDTO 映射 ==========
 
